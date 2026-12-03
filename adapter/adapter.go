@@ -167,10 +167,6 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
 	var satisfied bool
 
 	defer func() {
-		if UrlTestHook != nil {
-			UrlTestHook(url, p.Name(), t, ctx.Err() != nil)
-		}
-
 		alive := err == nil
 		record := C.DelayHistory{Time: time.Now()}
 		if alive {
@@ -200,9 +196,23 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
 		if state.history.Len() > defaultHistoriesNum {
 			state.history.Pop()
 		}
-
+		if UrlTestHook != nil {
+			UrlTestHook(url, p.Name(), record.Delay, ctx.Err() != nil)
+		}
 	}()
 
+	var status int
+	t, status, err = probeURL(ctx, p, url, true)
+	satisfied = err == nil && status != 0 && expectedStatus.Check(uint16(status))
+	return
+}
+
+// ProbeURL measures an HTTP HEAD through an adapter without recording health history.
+func ProbeURL(ctx context.Context, proxy C.ProxyAdapter, url string) (uint16, int, error) {
+	return probeURL(ctx, proxy, url, false)
+}
+
+func probeURL(ctx context.Context, proxy C.ProxyAdapter, url string, logRetryFailure bool) (t uint16, status int, err error) {
 	unifiedDelay := UnifiedDelay.Load()
 
 	addr, err := urlToMetadata(url)
@@ -211,7 +221,7 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
 	}
 
 	start := time.Now()
-	instance, err := p.DialContext(ctx, &addr)
+	instance, err := proxy.DialContext(ctx, &addr)
 	if err != nil {
 		return
 	}
@@ -270,14 +280,14 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
 			_ = resp.Body.Close()
 			start = second
 		} else {
-			if strings.HasPrefix(url, "http://") {
-				log.Errorln("%s failed to get the second response from %s: %v", p.Name(), url, ignoredErr)
+			if logRetryFailure && strings.HasPrefix(url, "http://") {
+				log.Errorln("%s failed to get the second response from %s: %v", proxy.Name(), url, ignoredErr)
 				log.Warnln("It is recommended to use HTTPS for provider.health-check.url and group.url to ensure better reliability. Due to some proxy providers hijacking test addresses and not being compatible with repeated HEAD requests, using HTTP may result in failed tests.")
 			}
 		}
 	}
 
-	satisfied = resp != nil && (expectedStatus == nil || expectedStatus.Check(uint16(resp.StatusCode)))
+	status = resp.StatusCode
 	t = uint16(time.Since(start) / time.Millisecond)
 	if t == 0 {
 		// a zero delay means a failed test to callers, so report a test

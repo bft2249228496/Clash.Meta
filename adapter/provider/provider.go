@@ -96,6 +96,29 @@ func (bp *baseProvider) HealthCheckURL() string {
 	return bp.healthCheck.url
 }
 
+// ProbePolicy returns the health-check settings actually registered for a member.
+func (bp *baseProvider) ProbePolicy(url, name string) (string, utils.IntRanges[uint16], time.Duration, bool) {
+	hc := bp.healthCheck
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
+	if url != hc.url {
+		if option := hc.extra[url]; option != nil {
+			if len(option.filters) == 0 {
+				return url, option.expectedStatus, hc.testTimeout(), true
+			}
+			for filter := range option.filters {
+				regex, err := regexp2.Compile(filter, regexp2.None)
+				if err == nil {
+					if matched, _ := regex.MatchString(name); matched {
+						return url, option.expectedStatus, hc.testTimeout(), true
+					}
+				}
+			}
+		}
+	}
+	return hc.url, hc.expectedStatus, hc.testTimeout(), hc.url != ""
+}
+
 func (bp *baseProvider) RegisterHealthCheckTask(url string, expectedStatus utils.IntRanges[uint16], filter string, interval uint) {
 	bp.healthCheck.registerHealthCheckTask(url, expectedStatus, filter, interval)
 }
